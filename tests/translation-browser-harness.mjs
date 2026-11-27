@@ -1,0 +1,17 @@
+import {mkdtemp,writeFile,mkdir,copyFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {spawn} from 'node:child_process';
+import http from 'node:http';
+import path from 'node:path';
+const dir=await mkdtemp(path.join(tmpdir(),'folio-translation-browser-'));
+const id='12345678-1234-1234-1234-123456789abc';
+const provider=http.createServer(async(req,res)=>{for await(const chunk of req){}res.setHeader('Content-Type','application/json');res.end(JSON.stringify({choices:[{finish_reason:'stop',message:{content:'注意力机制'}}]}));});
+await new Promise(resolve=>provider.listen(0,'127.0.0.1',resolve));
+await mkdir(path.join(dir,'files'));
+await copyFile('D:/new/tests/fixtures/reading-test.pdf',path.join(dir,'files',id+'.pdf'));
+const pages=[{number:1,width:595,height:842,text:'attention attention attentions Attention. '.repeat(120)},{number:2,width:595,height:842,text:'attention mechanism. '.repeat(120)}];
+await writeFile(path.join(dir,'settings.json'),JSON.stringify({baseUrl:`http://127.0.0.1:${provider.address().port}/v1`,model:'mock',apiKey:'fixture-only',visionEnabled:false}));
+await writeFile(path.join(dir,'library.json'),JSON.stringify({documents:[{id,title:'Translation acceptance fixture',filename:'fixture.pdf',type:'pdf',pages,status:'未读',tags:[],createdAt:new Date().toISOString()}],notes:[],matrix:{},matrixFields:[]}));
+const child=spawn(process.execPath,['server.mjs'],{cwd:'D:/new',env:{...process.env,FOLIO_PORT:'3015',FOLIO_DATA_DIR:dir},stdio:'inherit'});
+console.log('Translation fixture '+dir);
+process.on('SIGTERM',()=>{child.kill();provider.close();});

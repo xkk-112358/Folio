@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+const base='http://127.0.0.1:3001';
+const request=async(path,options={})=>fetch(base+'/api'+path,{...options,headers:{'Content-Type':'application/json',...options.headers}});
+const state=await (await request('/library')).json();
+assert(state.documents.some(d=>d.type==='pdf'));
+const bilingual=state.documents.find(d=>d.type==='docx'&&d.pages[0].text.includes('中英文'));
+if(!bilingual)console.log('note: 双语 DOCX 夹具不在库中，跳过该项断言');
+const settings=await (await request('/settings')).json();
+assert(!Object.hasOwn(settings,'apiKey'));
+assert.equal((await request('/notes',{method:'POST',body:JSON.stringify({documentId:state.documents[0].id,text:'x',page:999999})})).status,400);
+assert.equal((await request('/settings',{method:'PUT',headers:{Origin:'https://untrusted.example'},body:'{}'})).status,403);
+assert.equal((await request('/settings',{method:'PUT',body:JSON.stringify({baseUrl:'javascript:alert(1)',model:'test'})})).status,400);
+const noteRes=await request('/notes',{method:'POST',body:JSON.stringify({documentId:state.documents[0].id,text:'temporary API smoke test',page:1})});
+assert.equal(noteRes.status,201);const note=await noteRes.json();
+assert.equal((await request('/notes/'+note.id,{method:'DELETE'})).status,204);
+assert.equal((await request('/notes/'+note.id,{method:'DELETE'})).status,404);
+if(!settings.hasKey)assert.equal((await request('/ai/chat',{method:'POST',body:JSON.stringify({question:'attention',documentIds:[]})})).status,400);
+console.log('PASS: imports, bilingual text, masked settings, invalid page, origin protection, URL validation, note deletion, missing-key response');

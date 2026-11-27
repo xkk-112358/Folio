@@ -1,0 +1,18 @@
+import {mkdtemp,writeFile,mkdir,copyFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {spawn} from 'node:child_process';
+import path from 'node:path';
+import {visionSource} from '../vision.mjs';
+const dir=await mkdtemp(path.join(tmpdir(),'folio-layout-browser-'));
+const config={baseUrl:'http://127.0.0.1:9/v1',model:'mock-layout',apiKey:'fixture-only',visionEnabled:true};
+const source=visionSource(config),id='12345678-1234-1234-1234-123456789abc';
+await mkdir(path.join(dir,'files'));
+await copyFile('D:/new/tests/fixtures/reading-test.pdf',path.join(dir,'files',id+'.pdf'));
+const pages=[{number:1,width:595,height:842,text:'Synthetic paper'}];
+const blocks=[{id:'title',type:'title',text:'Layout acceptance fixture',page:1,rect:[50,30,450,40]},{id:'cap',type:'caption',text:'Table 2: Wide caption must span both columns.',page:1,rect:[50,100,490,30],spanning:true},{id:'table',type:'table',text:'Whole wide graphic',page:1,rect:[50,140,490,100],pageWidth:595,pageHeight:842,spanning:true,rotation:90},{id:'refs',type:'heading',level:1,text:'References',page:1,rect:[50,300,200,30]},{id:'ref1',type:'reference',number:1,text:'[1] Alpha Author. Full reference one retained. Journal, 2024.',page:1,rect:[50,350,230,60]},{id:'ref2',type:'reference',number:2,text:'[2] Beta Author. Full reference two retained. Proceedings, 2025.',page:1,rect:[300,350,230,60]}];
+await writeFile(path.join(dir,'settings.json'),JSON.stringify(config));
+await writeFile(path.join(dir,'library.json'),JSON.stringify({documents:[{id,title:'Layout fixture',filename:'fixture.pdf',type:'pdf',pages,status:'未读',tags:[],createdAt:new Date().toISOString()}],notes:[],matrix:{},matrixFields:['研究方法']}));
+await writeFile(path.join(dir,id+'.'+source+'.json'),JSON.stringify({source,pages,complete:true,results:{1:blocks}}));
+const child=spawn(process.execPath,['server.mjs'],{cwd:'D:/new',env:{...process.env,FOLIO_PORT:'3012',FOLIO_DATA_DIR:dir},stdio:'inherit'});
+console.log('Fixture data '+dir);
+process.on('SIGTERM',()=>child.kill());
