@@ -14,7 +14,7 @@ const dest=path.join(portable,'data');
 try{if((await readdir(dest)).length)throw Error('目标已有数据，为避免覆盖，请使用干净体验包');}catch(error){if(error.code!=='ENOENT')throw error;}
 const source=path.join(root,'data'),library=JSON.parse(await readFile(path.join(source,'library.json'),'utf8'));
 const papers=[];
-for(const doc of library.documents){
+for(const doc of library.documents.filter(doc=>!doc.deletedAt)){
  const cacheFile=path.join(source,`${doc.id}.mineru.json`);let cache;
  try{cache=JSON.parse(await readFile(cacheFile,'utf8'));}catch(error){if(error.code==='ENOENT')continue;throw error;}
  validateMineru(cache,doc);await access(path.join(source,'files',`${doc.id}.${doc.type}`));

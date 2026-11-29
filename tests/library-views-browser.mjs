@@ -1,0 +1,18 @@
+import {mkdtemp,writeFile,mkdir,copyFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {spawn} from 'node:child_process';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+const root=fileURLToPath(new URL('..',import.meta.url));
+const dir=await mkdtemp(path.join(tmpdir(),'folio-library-views-'));
+await mkdir(path.join(dir,'files'));
+const ids=['11111111-1111-4111-8111-111111111111','22222222-2222-4222-8222-222222222222'];
+const folders=[{id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',name:'机器学习',favorite:false,createdAt:new Date().toISOString()},{id:'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',name:'重点阅读',favorite:false,createdAt:new Date().toISOString()}];
+const documents=ids.map((id,i)=>({id,title:i?'第二篇测试论文':'Attention 测试论文',filename:`fixture-${i}.pdf`,type:'pdf',pages:[{number:1,width:595,height:842,text:'Synthetic research fixture'}],status:'未读',tags:['测试'],createdAt:new Date().toISOString(),folderIds:i?[]:[folders[0].id]}));
+for(const id of ids)await copyFile(path.join(root,'tests/fixtures/reading-test.pdf'),path.join(dir,'files',id+'.pdf'));
+const notes=[{id:'note-a',documentId:ids[0],page:1,quote:'Research question',text:'普通研究笔记',kind:'note',category:'note',color:'yellow'},{id:'note-b',documentId:ids[0],page:1,quote:'Attention',text:'注意力',kind:'translation',category:'note',color:'green'},{id:'note-c',documentId:ids[1],page:1,quote:'Model',text:'模型词汇',kind:'note',category:'vocabulary',color:'blue'}].map(n=>({...n,createdAt:new Date().toISOString()}));
+await writeFile(path.join(dir,'library.json'),JSON.stringify({documents,folders,notes,matrix:{},matrixFields:[]}));
+const child=spawn(process.execPath,[path.join(root,'server.mjs')],{cwd:root,env:{...process.env,FOLIO_PORT:'3021',FOLIO_DATA_DIR:dir},stdio:'inherit'});
+console.log(JSON.stringify({dir,port:3021}));
+process.on('SIGTERM',()=>child.kill());
+process.on('SIGINT',()=>child.kill());

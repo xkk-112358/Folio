@@ -9,7 +9,7 @@ import JSZip from 'jszip';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const whitelist = [
   'server.mjs', 'ai-inputs.mjs', 'mineru.mjs', 'mineru_runner.py',
-  'mineru_convert.py', 'paper-structure.mjs', 'vision.mjs',
+  'mineru_convert.py', 'paper-structure.mjs', 'vision.mjs', 'translation-engine.mjs',
   'package.json', 'package-lock.json', 'dist', 'launch.mjs',
   '启动Folio.cmd', '使用说明.txt',
 ];

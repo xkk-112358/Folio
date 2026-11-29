@@ -110,10 +110,61 @@ test('reader text persistence and grounded multimodal chat with isolated provide
     assert.equal(calls.length, before);
     const empty = await chat({ documentIds: [other] }); assert.deepEqual(empty.data.sources, []); assert.equal(calls.length, before);
   });
-  await t.test('deletion cleans text overrides for every source', async () => {
+  const sessionId = '33333333-3333-4333-8333-333333333333';
+  const sessionsRoute = owner => `/chat-sessions?owner=${encodeURIComponent(owner)}`;
+  const session = { id: sessionId, title: '  Synthetic chat  ', messages: [{ role: 'user', content: '  question\n' }, { role: 'assistant', content: 'Mock answer', sources: [{ documentId: id, page: 1, title: 'Synthetic source', text: 'Evidence', sampled: true, image: 'discard', path: '../../secret', extra: true }] }], scope: id, webSearch: false, draft: '  unfinished\n', error: '' };
+  const saved = { sessions: [session], activeId: sessionId };
+  await t.test('chat owners isolate content, sanitize sources and recover after restart', async () => {
+    for (const owner of ['library', `document:${id}`, `document:${other}`]) assert.deepEqual((await request(sessionsRoute(owner))).data, { sessions: [], activeId: null });
+    const result = await request(sessionsRoute(`document:${id}`), 'PUT', saved);
+    assert.equal(result.status, 200);
+    const source = result.data.sessions[0].messages[1].sources[0];
+    assert.deepEqual(source, { title: 'Synthetic source', text: 'Evidence', documentId: id, page: 1, sampled: true });
+    assert.equal(result.data.sessions[0].messages[0].content, '  question\n');
+    assert.equal(result.data.sessions[0].draft, '  unfinished\n');
+    const libraryValue = { sessions: [{ ...session, title: 'Library', scope: 'all', messages: [{ role: 'user', text: 'Text format' }, { role: 'assistant', text: 'Web answer', sources: [{ type: 'web', url: 'https://example.com', title: 'Web' }, { type: 'attachment', kind: 'txt', attachmentId: other, filename: 'synthetic.txt', page: null }] }] }], activeId: sessionId };
+    const libraryResult = await request(sessionsRoute('library'), 'PUT', libraryValue);
+    assert.equal(libraryResult.status, 200);
+    assert.equal(libraryResult.data.sessions[0].messages[1].sources[0].url, 'https://example.com/');
+    assert.deepEqual((await request(sessionsRoute(`document:${other}`))).data, { sessions: [], activeId: null });
+    const exited = once(child, 'exit'); child.kill(); await exited; await start();
+    assert.deepEqual((await request(sessionsRoute(`document:${id}`))).data, result.data);
+    assert.deepEqual((await request(sessionsRoute('library'))).data, libraryResult.data);
+    const files = await readdir(dir);
+    assert.ok(files.includes('chat-sessions.library.json'));
+    assert.ok(files.includes(`${id}.chat-sessions.json`));
+    assert.ok(!files.some(name => name.endsWith('.tmp')));
+  });
+  await t.test('invalid chat owners and data are rejected without overwriting history', async () => {
+    const route = sessionsRoute(`document:${id}`);
+    const before = (await request(route)).data;
+    for (const owner of ['', '../library', 'document:../../library', `document:${id}/../x`, 'document:' + '-'.repeat(36), 'LIBRARY', 'library.json', `document:${id}\u0000`]) {
+      for (const method of ['GET', 'PUT']) assert.equal((await request(sessionsRoute(owner), method, method === 'PUT' ? saved : undefined)).status, 400, owner);
+    }
+    assert.equal((await request('/chat-sessions')).status, 400);
+    assert.equal((await request('/chat-sessions?owner=library&owner=library')).status, 400);
+    assert.equal((await request(sessionsRoute('document:44444444-4444-4444-8444-444444444444'))).status, 404);
+    const invalid = [null, [], {}, { ...saved, extra: true }, { ...saved, activeId: other }, { ...saved, sessions: Array(101).fill(session) }, { ...saved, sessions: [session, session] }];
+    for (const patch of [{ id: '../bad' }, { title: 'x'.repeat(201) }, { draft: 'x'.repeat(4001) }, { scope: '../bad' }, { webSearch: 'false' }, { error: 12 }, { extra: true }, { messages: Array(1001).fill({ role: 'user', text: 'x' }) }]) invalid.push({ ...saved, sessions: [{ ...session, ...patch }] });
+    for (const message of [{ role: 'system', content: 'x' }, { role: 'user' }, { role: 'user', content: 4 }, { role: 'user', content: 'x'.repeat(100001) }, { role: 'user', content: 'x', sources: null }, { role: 'user', content: 'x', error: false }, { role: 'user', text: 'x', extra: true }]) invalid.push({ ...saved, sessions: [{ ...session, messages: [message] }] });
+    for (const source of [null, { url: 'javascript:alert(1)' }, { url: 'file:///tmp/a' }, { url: 'https://user:password@example.com' }, { page: -1 }, { page: 1.5 }, { documentId: '../../x' }, { type: 'script' }, { text: 'x'.repeat(20001) }, { sampled: 'yes' }]) invalid.push({ ...saved, sessions: [{ ...session, messages: [{ role: 'assistant', content: 'x', sources: [source] }] }] });
+    for (const value of invalid) assert.equal((await request(route, 'PUT', value)).status, 400, JSON.stringify(value).slice(0, 100));
+    assert.deepEqual((await request(route)).data, before);
+    const boundary = { ...session, title: 'x'.repeat(200), draft: 'x'.repeat(4000), messages: Array.from({ length: 1000 }, () => ({ role: 'user', text: '' })) };
+    assert.equal((await request(sessionsRoute(`document:${other}`), 'PUT', { sessions: [boundary], activeId: null })).status, 200);
+    assert.equal((await request(sessionsRoute(`document:${other}`), 'PUT', { sessions: Array.from({ length: 100 }, (_, index) => ({ ...session, id: `55555555-5555-4555-8555-${String(index).padStart(12, '0')}`, messages: [] })), activeId: null })).status, 200);
+    assert.deepEqual((await request(sessionsRoute(`document:${other}`), 'PUT', { sessions: [], activeId: null })).data, { sessions: [], activeId: null });
+  });
+  await t.test('trash keeps stored data but blocks document owners until restore', async () => {
     for (const suffix of ['texts', 'vision-test.texts', 'retired-source.texts']) await writeFile(path.join(dir, `${id}.${suffix}.json`), '{}');
+    const route = sessionsRoute(`document:${id}`);
+    const before = (await request(route)).data;
     assert.equal((await request(`/documents/${id}`, 'DELETE')).status, 204);
-    assert.ok(!(await readdir(dir)).some(name => name.startsWith(id) && name.endsWith('.texts.json')));
+    assert.ok((await readdir(dir)).includes(`${id}.texts.json`));
     assert.equal((await request(texts)).status, 404);
+    assert.equal((await request(route)).status, 404);
+    assert.equal((await request(route, 'PUT', saved)).status, 404);
+    assert.equal((await request(`/trash/documents/${id}/restore`, 'POST')).status, 200);
+    assert.deepEqual((await request(route)).data, before);
   });
 });

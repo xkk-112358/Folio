@@ -16,7 +16,7 @@ export function parseRoute(hash = '') {
   const activePane = columns === 2 && scrollMode === 'independent' && params.get('active') === '1' ? 1 : 0;
   const page = positive(params.get('page'), 1);
   const panePages = [positive(params.get('left'), activePane === 0 ? page : 1), positive(params.get('right'), activePane === 1 ? page : 2)];
-  return {...base, tab: 'reader', selected: id, view: params.get('view') === 'text' ? 'text' : 'original', columns, scrollMode, activePane, panePages, page: panePages[activePane]};
+  return {...base, tab: 'reader', selected: id, view: ['text','translation','graph'].includes(params.get('view')) ? params.get('view') : 'original', columns, scrollMode, activePane, panePages, page: panePages[activePane]};
 }
 
 export function formatRoute(route) {

@@ -352,7 +352,8 @@ test('durable layout and region lifecycle, bounded truncation, namespaces, confi
     // Deletion cannot resurrect cache when a provider response arrives.
     wait=new Promise(resolve=>{held=resolve});const deleted=fp('/vision/pages/1/p1-r2');await wait;
     await request(freshUrl,'DELETE');hold();assert.equal((await deleted).status,404);
-    await assert.rejects(readFile(path.join(dir,fresh.id+'.'+source+'.json')),{code:'ENOENT'});
+    const retained=JSON.parse(await readFile(path.join(dir,fresh.id+'.'+source+'.json'),'utf8'));
+    assert(!retained.layouts[1].regions.find(r=>r.id==='p1-r2').blocks);
     assert.equal((await request(freshUrl+'/vision')).status,404);
   }finally{hold?.();if(child)await stop();await new Promise(resolve=>upstream.close(resolve));await rm(dir,{recursive:true,force:true});}
 });

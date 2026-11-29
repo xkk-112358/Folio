@@ -101,7 +101,7 @@ export function createMineruQueue({dataDir, filesDir, library, persist, save, ru
   };
   const update = (id, fn) => {
     const state = library(), doc = state.documents.find(d=>d.id===id);
-    if (!doc) return false;
+    if (!doc || doc.deletedAt) return false;
     fn(doc); persist(state); return true;
   };
   async function drain() {
@@ -112,7 +112,7 @@ export function createMineruQueue({dataDir, filesDir, library, persist, save, ru
         const job = queue.shift(), {id} = job;
         if (jobs.get(id) !== job) continue;
         const doc = library().documents.find(d=>d.id===id);
-        if (!doc) { jobs.delete(id); continue; }
+        if (!doc || doc.deletedAt) { jobs.delete(id); continue; }
         try {
           update(id,d=>{d.ocrStatus='running';delete d.ocrError;delete d.ocrProgress;});
           let lastProgress, lastUpdate = 0, acceptingProgress = true;
@@ -131,7 +131,7 @@ export function createMineruQueue({dataDir, filesDir, library, persist, save, ru
             output = await runner({original:path.join(filesDir,`${id}.${doc.type}`), work:job.work, signal:job.controller.signal, doc, onProgress});
           } finally { acceptingProgress = false; }
           const cache = validateMineru(output,doc);
-          if (jobs.get(id) !== job || !library().documents.some(d=>d.id===id)) continue;
+          if (jobs.get(id) !== job || !library().documents.some(d=>d.id===id && !d.deletedAt)) continue;
           // No await between existence check, cache publication and library transaction.
           save(cachePath(id),cache);
           update(id,d=>{
@@ -148,14 +148,18 @@ export function createMineruQueue({dataDir, filesDir, library, persist, save, ru
     } finally { busy=false; }
   }
   function enqueue(doc) {
+    if (!library().documents.some(d=>d.id===doc.id && !d.deletedAt)) return {status:'cancelled'};
     if (jobs.has(doc.id)) return status(library().documents.find(d=>d.id===doc.id) || doc);
     update(doc.id,d=>{d.ocrEngine='mineru';d.ocrStatus='pending';delete d.ocrError;delete d.ocrProgress;});
     const job={id:doc.id,work:path.join(workRoot,`${doc.id}-${randomUUID()}`),controller:new AbortController()};
     jobs.set(doc.id,job);queue.push(job);setImmediate(()=>void drain());
     return {status:'pending'};
   }
-  function remove(id) {
+  function cancel(id) {
     const job=jobs.get(id);jobs.delete(id);job?.controller.abort();
+  }
+  function remove(id) {
+    cancel(id);
     // The active work directory is removed after the runner has actually exited.
     for (const suffix of ['mineru.json','mineru.formulas.json','mineru.crops.json']) {
       const file=path.join(dataDir,`${id}.${suffix}`);
@@ -166,10 +170,10 @@ export function createMineruQueue({dataDir, filesDir, library, persist, save, ru
     // Each server instance owns one local library and one sequential worker.
     if (existsSync(workRoot)) removeTree(workRoot);
     for (const doc of library().documents) {
-      if (doc.ocrEngine !== 'mineru') continue;
+      if (doc.deletedAt || doc.ocrEngine !== 'mineru') continue;
       if (['pending','running'].includes(doc.ocrStatus)) enqueue(doc);
       else if (doc.ocrStatus === 'complete' && !read(doc.id)?.complete) update(doc.id,d=>{d.ocrStatus='failed';d.ocrError='MinerU 缓存缺失，请重试';delete d.ocrProgress;});
     }
   }
-  return {enqueue,status,remove,recover};
+  return {enqueue,status,cancel,remove,recover};
 }

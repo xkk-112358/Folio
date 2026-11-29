@@ -124,7 +124,7 @@ try {
   assert.equal((await request('PATCH', '/api/notes/missing', { category: 'note' })).status, 404);
   const persisted = JSON.parse(await disk());
   assert.deepEqual(persisted.notes.find(note => note.id === saved.data.id), updated.data);
-  assert.deepEqual((await request('GET', '/api/library')).data, persisted);
+  assert.deepEqual((await request('GET', '/api/library')).data, {...persisted, trash: {documents: [], folders: []}});
   assert.equal(calls.length, 4, 'Notes CRUD must never call the model');
   console.log('PASS: translation validation, mock completion, untrusted-text prompt, no automatic saving, note metadata, legacy compatibility, atomic persistence');
 } finally {

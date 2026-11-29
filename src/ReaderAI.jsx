@@ -1,11 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import ChatMarkdown from './ChatMarkdown.jsx';
 import ChatExtras from './ChatExtras.jsx';
-import ChatSources from './ChatSources.jsx';
 import {Sparkles, X, BookOpen} from 'lucide-react';
 import {ResizeHandle} from './reader-tools.jsx';
 import './reader-ai.css';
 
+import {appFetch as fetch,STATIC_MODE,STATIC_UNAVAILABLE} from './static-transport.js';
 const PRESETS = [
   ['论文概要', '请概括这篇论文的研究问题、核心结论与主要贡献，并注明依据所在页码。'],
   ['方法与创新', '请解释这篇论文的方法、关键假设与创新点，并结合原文说明。'],
@@ -43,6 +43,20 @@ function boundedHistory(messages) {
   return result;
 }
 
+// Keep writes ordered across unmount/remount, without tying them to request aborts.
+const sessionWrites = new Map();
+function writeSession(owner, value) {
+  const next = (sessionWrites.get(owner) || Promise.resolve()).catch(() => {}).then(async () => {
+    const response = await fetch(`/api/chat-sessions?owner=${encodeURIComponent(owner)}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(value) });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || `保存失败（${response.status}）`);
+    return data;
+  });
+  sessionWrites.set(owner, next);
+  next.finally(() => { if (sessionWrites.get(owner) === next) sessionWrites.delete(owner); }).catch(() => {});
+  return next;
+}
+
 export default function ReaderAI({ document, open, onClose, attachment, onPage, demo = false }) {
   const [width,setWidth]=useState(()=>{try{const value=Number(localStorage.getItem('folio-reader-ai-width'));return Number.isFinite(value)&&value>=300?Math.min(720,value):380}catch{return 380}});
   useEffect(()=>{try{localStorage.setItem('folio-reader-ai-width',String(width))}catch{}},[width]);
@@ -64,10 +78,60 @@ export default function ReaderAI({ document, open, onClose, attachment, onPage, 
   const messageEnd = useRef(null);
   const documentId = document?.id;
 
-  useEffect(() => () => { controller.current?.abort(); }, []);
+  const [loaded, setLoaded] = useState(false);
+  const storage = useRef(null);
+
+  function persist(patch, target = storage.current) {
+    if (!target?.ready) return Promise.resolve();
+    target.session = { ...target.session, ...patch };
+    if (target.demo || STATIC_MODE) return Promise.resolve();
+    const value = { sessions: [target.session], activeId: target.session.id };
+    return writeSession(target.owner, value).then(() => {
+      if (storage.current === target && target.alive) setSaveError('');
+    }).catch(cause => {
+      if (storage.current === target && target.alive) setSaveError(`对话保存失败：${cause.message}`);
+      throw cause;
+    });
+  }
+  const [saveError, setSaveError] = useState('');
+  function updateDraft(value) {
+    setQuestion(value);
+    persist({ draft: value }).catch(() => {});
+  }
+  function updateWebSearch(value) {
+    setWebSearch(value);
+    persist({ webSearch: value }).catch(() => {});
+  }
 
   useEffect(() => {
-    if (!attachment || busy || attachment.documentId !== documentId) return;
+    const target = { owner: `document:${documentId}`, demo, ready: false, alive: true, session: null };
+    storage.current = target;
+    setLoaded(false); setMessages([]); setQuestion(''); setAttachments([]); setFiles([]); setWebSearch(false); setError(''); setSaveError(''); setBusy(false);
+    const loadController = new AbortController();
+    async function load() {
+      try {
+        let data = { sessions: [], activeId: null };
+        if (!demo && !STATIC_MODE) {
+          await sessionWrites.get(target.owner)?.catch(() => {});
+          const response = await fetch(`/api/chat-sessions?owner=${encodeURIComponent(target.owner)}`, { signal: loadController.signal });
+          data = await response.json();
+          if (!response.ok) throw new Error(data.error || `加载失败（${response.status}）`);
+        }
+        if (!target.alive) return;
+        const session = data.sessions.find(item => item.id === data.activeId) || data.sessions[0];
+        target.session = session ? { ...session, messages: session.messages.map(message => ({ ...message, content: message.content ?? message.text })) } : { id: crypto.randomUUID(), title: '文献问答', messages: [], scope: documentId, webSearch: false, draft: '' };
+        target.ready = true;
+        setMessages(target.session.messages); setQuestion(target.session.draft); setWebSearch(target.session.webSearch); setError(target.session.error || ''); setLoaded(true);
+      } catch (cause) {
+        if (target.alive) setError(`对话历史加载失败：${cause.message}。请重新打开文献后重试。`);
+      }
+    }
+    if (documentId) load();
+    return () => { target.alive = false; loadController.abort(); controller.current?.abort(); controller.current = null; };
+  }, [documentId, demo]);
+
+  useEffect(() => {
+    if (!loaded || !attachment || busy || attachment.documentId !== documentId) return;
     const token = attachment.request ?? attachment;
     if (consumed.current === token) return;
     consumed.current = token;
@@ -77,15 +141,18 @@ export default function ReaderAI({ document, open, onClose, attachment, onPage, 
       if (attachments.length >= 4) throw new Error('最多添加 4 个附件，请先移除一个附件。');
       setAttachments((current) => [...current, item]);
       const reference = `[${location(item)}]`;
-      setQuestion((current) => `${current.slice(0, Math.max(0, 4000 - reference.length - 1))}${current ? '\n' : ''}${reference}`);
+      updateDraft(`${question.slice(0, Math.max(0, 4000 - reference.length - 1))}${question ? '\n' : ''}${reference}`);
       setError('');
     } catch (cause) { setError(cause.message); }
-  }, [attachment, documentId, busy, attachments]);
+  }, [attachment, documentId, busy, attachments, loaded]);
 
   useEffect(() => { if (open) messageEnd.current?.scrollIntoView?.({ block: 'nearest' }); }, [messages, busy, open]);
 
   async function send() {
-    if (controller.current || busy || uploadingRef.current || uploading || !question.trim() || !documentId) return;
+    if(STATIC_MODE){setError(STATIC_UNAVAILABLE);return;}
+    if (!loaded || controller.current || busy || uploadingRef.current || uploading || !question.trim() || !documentId) return;
+    const target = storage.current;
+    if (messages.length > 998) { setError('此会话已达到 1000 条消息上限。'); return; }
     const requestController = new AbortController();
     controller.current = requestController;
     setBusy(true);
@@ -103,21 +170,24 @@ export default function ReaderAI({ document, open, onClose, attachment, onPage, 
         if (!response.ok) throw new Error(text(data?.error, 1000) || `请求失败（${response.status}），请重试。`);
         if (typeof data?.answer !== 'string' || !data.answer.trim()) throw new Error('服务未返回有效回答，请重试。');
       }
-      if (requestController.signal.aborted) return;
       const sources = Array.isArray(data.sources) ? data.sources.slice(0, 100) : [];
-      setMessages((current) => [...current, { role: 'user', content: submittedQuestion }, { role: 'assistant', content: data.answer, sources }]);
-      setQuestion('');
-      setAttachments([]);
-      setFiles([]);
+      const completed = [...target.session.messages, { role: 'user', content: submittedQuestion }, { role: 'assistant', content: data.answer, sources }];
+      // Persist a completed response directly, even if navigation unmounted us.
+      const saving = persist({ messages: completed, draft: '', title: target.session.messages.length ? target.session.title : submittedQuestion.slice(0, 200), error: '' }, target);
+      if (target.alive && storage.current === target) {
+        setMessages(completed); setQuestion(''); setAttachments([]); setFiles([]);
+      }
+      await saving.catch(() => {});
     } catch (cause) {
-      if (!requestController.signal.aborted) setError(cause instanceof Error ? cause.message : '请求失败，请重试。');
+      if (target.alive && storage.current === target && !requestController.signal.aborted) setError(cause instanceof Error ? cause.message : '请求失败，请重试。');
     } finally {
       if (controller.current === requestController) controller.current = null;
-      if (!requestController.signal.aborted) setBusy(false);
+      if (target.alive && storage.current === target && !requestController.signal.aborted) setBusy(false);
     }
   }
 
   if (!open) return null;
+  if(STATIC_MODE)return <><ResizeHandle label="调整 AI 助手宽度" width={width} onResize={setWidth} reverse min={300} max={720}/><aside className="reader-ai" style={{'--ai-panel-width':`${width}px`}} aria-label="文献 AI 助手"><header className="reader-ai__header"><strong>文献 AI 助手</strong><button onClick={onClose} aria-label="关闭 AI 助手"><X size={17}/></button></header><div className="reader-ai__empty"><BookOpen size={28}/><h3>{document?.title}</h3><p>{STATIC_UNAVAILABLE}</p><p>可阅读原文、已有译文和图谱，或在笔记面板记录想法。</p></div><textarea disabled aria-label="向文献提问" placeholder="纯前端版不提供 AI 问答"/><button disabled>发送</button></aside></>;
 
   return <><ResizeHandle label="调整 AI 助手宽度" width={width} onResize={setWidth} reverse min={300} max={720}/><aside className="reader-ai" style={{'--ai-panel-width':`${width}px`}} aria-label="文献 AI 助手" data-testid="reader-ai">
     <header className="reader-ai__header">
@@ -125,17 +195,13 @@ export default function ReaderAI({ document, open, onClose, attachment, onPage, 
       <button type="button" aria-label="关闭 AI 助手" onClick={onClose}><X size={17}/></button>
     </header>
     <div className="reader-ai__presets" aria-label="问题预设">
-      {PRESETS.map(([label, prompt]) => <button type="button" key={label} disabled={busy} onClick={() => setQuestion(prompt)} aria-label={`填入${label}问题`}>{label}</button>)}
+      {PRESETS.map(([label, prompt]) => <button type="button" key={label} disabled={busy || !loaded} onClick={() => updateDraft(prompt)} aria-label={`填入${label}问题`}>{label}</button>)}
     </div>
     <div className="reader-ai__messages" role="log" aria-label="AI 对话历史" aria-live="polite" aria-busy={busy}>
       {!messages.length && <div className="reader-ai__empty"><BookOpen size={28}/><h3>让理解更进一步</h3><p>从论文概要开始，或选中一段文字、图片与公式，展开你的问题。</p><small>选择预设填写问题 · 点击发送获取回答</small></div>}
       {messages.map((message, index) => <article key={index} className={`reader-ai__message reader-ai__message--${message.role}`} aria-label={message.role === 'user' ? '我的问题' : 'AI 回答'}>
         <strong>{message.role === 'user' ? '你' : 'AI 助手'}</strong>
         <div className="reader-ai__content">{message.role === 'assistant' ? <ChatMarkdown>{message.content}</ChatMarkdown> : message.content}</div>
-        <ChatSources sources={message.sources} onDocument={onPage ? (source) => {
-          const page = Number(source.page);
-          if ((!source.documentId || source.documentId === documentId) && Number.isInteger(page) && page > 0) onPage(page);
-        } : undefined} />
       </article>)}
       {busy && <p role="status">正在生成回答…</p>}
       <div ref={messageEnd} />
@@ -150,13 +216,14 @@ export default function ReaderAI({ document, open, onClose, attachment, onPage, 
         </li>)}
       </ul>}
       <div className="ai-input-box">
-        <textarea id="reader-ai-question" data-testid="reader-ai-question" aria-label="向当前文献提问" maxLength={4000} value={question} disabled={busy} onChange={(event) => setQuestion(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229 && event.nativeEvent.keyCode !== 229) { event.preventDefault(); send(); } }} placeholder="输入问题…" rows={3} />
+        <textarea id="reader-ai-question" data-testid="reader-ai-question" aria-label="向当前文献提问" maxLength={4000} value={question} disabled={busy || !loaded} onChange={(event) => updateDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229 && event.nativeEvent.keyCode !== 229) { event.preventDefault(); send(); } }} placeholder="输入问题…" rows={3} />
         <div className="ai-input-box__toolbar">
-          <ChatExtras files={files} onFilesChange={setFiles} webSearch={webSearch} onWebSearchChange={setWebSearch} busy={busy} onUploadingChange={onUploadingChange} />
-          <button type="button" className="reader-ai__send" data-testid="reader-ai-send" aria-label={busy ? '正在发送问题' : '发送问题'} disabled={busy || uploading || !question.trim() || !documentId} onClick={send}>{busy ? '发送中…' : error ? '重试发送' : '发送'}</button>
+          {demo ? <span>演示模式 · 附件与联网服务未连接</span> : <ChatExtras key={documentId} files={files} onFilesChange={setFiles} webSearch={webSearch} onWebSearchChange={updateWebSearch} busy={busy || !loaded} onUploadingChange={onUploadingChange} />}
+          <button type="button" className="reader-ai__send" data-testid="reader-ai-send" aria-label={busy ? '正在发送问题' : '发送问题'} disabled={!loaded || busy || uploading || !question.trim() || !documentId} onClick={send}>{busy ? '发送中…' : error ? '重试发送' : '发送'}</button>
         </div>
       </div>
       {error && <p className="reader-ai__error" role="alert">{error}</p>}
+      {saveError && <p className="reader-ai__error" role="alert">{saveError}<button type="button" onClick={() => persist({}).catch(() => {})}>重试保存</button></p>}
     </div>
   </aside></>;
 }

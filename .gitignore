@@ -6,9 +6,16 @@ tests/*.png
 tests/*.csv
 releases/
 .mineru-models/
+.libretranslate/
 mineru-trial/
 __pycache__/
 *.pyc
 *.log
 tests/*-data/
 tests/browser-vision-*/
+public/static-library.json
+public/static-papers/
+sites-frontend-dist*/
+sites-static-dist*/
+*.qoder.site
+tests/artifacts/

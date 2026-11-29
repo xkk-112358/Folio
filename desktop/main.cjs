@@ -14,6 +14,30 @@ let quitting = false;
 let failed = false;
 let origin = null;
 let backendOutput = '';
+const { pdfArguments, openPdf } = require('./open-pdf.cjs');
+const pendingPdfs = pdfArguments(process.argv.slice(1), process.cwd());
+let openingPdfs = false;
+let readerReady = false;
+
+async function drainPdfs() {
+  if (openingPdfs || !readerReady || quitting || failed) return;
+  openingPdfs = true;
+  try {
+    while (pendingPdfs.length && window && !quitting) {
+      const filename = pendingPdfs.shift();
+      try {
+        const id = await openPdf(filename, path.join(app.getPath('userData'), 'data'), origin);
+        if (!window || quitting) return;
+        await window.loadURL(`${origin}/?desktopOpen=${Date.now()}-${encodeURIComponent(id)}#/reader/${encodeURIComponent(id)}?view=original&page=1&columns=1&mode=shared&left=1&right=2&active=0`);
+        if (window.isMinimized()) window.restore();
+        window.show();
+        window.focus();
+      } catch (error) {
+        if (window && !quitting) await dialog.showMessageBox(window, { type: 'error', title: '无法打开 PDF', message: path.basename(filename), detail: error.message });
+      }
+    }
+  } finally { openingPdfs = false; }
+}
 
 async function exists(file) {
   try {
@@ -50,13 +74,13 @@ async function initializeData(root, destination) {
   }
   const source = await seedSource(root);
   JSON.parse(await fs.readFile(path.join(source, 'library.json'), 'utf8'));
-  await fs.access(path.join(source, 'files'));
   const parent = path.dirname(destination);
   await fs.mkdir(parent, { recursive: true });
   const staging = await fs.mkdtemp(path.join(parent, '.folio-seed-'));
   const stagedData = path.join(staging, 'data');
   try {
     await fs.cp(source, stagedData, { recursive: true, errorOnExist: true, force: false });
+    await fs.mkdir(path.join(stagedData, 'files'), { recursive: true });
     // The final directory is published atomically, so interrupted copies are never used.
     if (await exists(path.join(destination, 'library.json'))) return;
     if (await exists(destination)) await fs.rmdir(destination); // Only succeeds when empty.
@@ -178,7 +202,7 @@ function createWindow() {
     if (!quitting && !failed) next.show();
   });
   next.on('closed', () => { if (window === next) window = null; });
-  void next.loadURL(origin).catch(fail);
+  void next.loadURL(origin).then(() => { readerReady = true; void drainPdfs(); }).catch(fail);
 }
 
 let uninstallPending = false;
@@ -218,6 +242,7 @@ async function start() {
   if (quitting) return;
   origin = `http://127.0.0.1:${port}`;
   const env = { ...process.env, FOLIO_DATA_DIR: data, FOLIO_PORT: String(port), NODE_ENV: 'production' };
+  if (app.isPackaged && !env.FOLIO_MINERU_RUNNER) env.FOLIO_MINERU_RUNNER = path.join(process.resourcesPath, 'mineru', 'mineru_runner.py');
   delete env.NODE_OPTIONS;
   delete env.ELECTRON_RUN_AS_NODE;
   // Utility processes use Electron's Node runtime without spawning a console window.
@@ -249,8 +274,11 @@ async function start() {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
-    if (!window || quitting || failed) return;
+  app.on('second-instance', (_event, argv, workingDirectory) => {
+    if (quitting || failed) return;
+    pendingPdfs.push(...pdfArguments(argv.slice(1), workingDirectory));
+    void drainPdfs();
+    if (!window) return;
     if (window.isMinimized()) window.restore();
     window.show();
     window.focus();

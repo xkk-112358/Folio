@@ -2,6 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {parseRoute, formatRoute, routeHistoryMethod, clampRoutePages} from './routes.js';
 
+test('translation view survives reload with its layout', () => {
+  const route = parseRoute('#/reader/paper?view=translation&columns=2&mode=independent&left=2&right=4&active=1');
+  assert.equal(route.view, 'translation');
+  assert.deepEqual(parseRoute(formatRoute(route)), route);
+});
+
+test('graph reader view survives route reload', () => {
+  const route = parseRoute('#/reader/paper?view=graph&columns=2&mode=independent&left=2&right=4&active=1');
+  assert.equal(route.view, 'graph');
+  assert.deepEqual(parseRoute(formatRoute(route)), route);
+});
+
 test('workspace routes persist independently, including the demo workspace', () => {
   for (const tab of ['library','matrix','notes','chat']) {
     const route = parseRoute(`#/${tab}?demo=1`);

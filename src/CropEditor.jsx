@@ -1,5 +1,6 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
+import {appFetch as fetch} from './static-transport.js';
 import {acquirePdf} from './StructuredReader.jsx';
 
 export default function CropEditor({source,documentId,block,original,page,blocks,override,onClose,onSaved}) {

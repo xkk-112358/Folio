@@ -101,7 +101,7 @@ test('automatic PDF/DOCX jobs, retry, restart, namespaces and deletion',async()=
   assert.equal((await req(url+'/vision?source=mineru')).status,409);
   assert.equal((await req(url+'/mineru','POST',{})).data.status,'complete');
   await writeFile(path.join(dir,pdf.id+'.mineru.formulas.json'),'{}');await writeFile(path.join(dir,pdf.id+'.mineru.crops.json'),'{}');
-  assert.equal((await req(url,'DELETE')).status,204);assert.deepEqual((await readdir(dir)).filter(n=>n.startsWith(pdf.id)),[]);
+  assert.equal((await req(url,'DELETE')).status,204);assert((await readdir(dir)).includes(pdf.id+'.mineru.json'));assert((await readdir(dir)).includes(pdf.id+'.mineru.formulas.json'));assert.equal((await req(url+'/structure')).status,404);
   await writeFile(path.join(dir,'mock-mode'),'slow');const deleted=await imported('reading-test.pdf');await until(deleted.id,'running');await req('/documents/'+deleted.id,'DELETE');
   await new Promise(r=>setTimeout(r,1500));assert.equal((await req('/documents/'+deleted.id+'/mineru')).status,404);assert(!(await readdir(dir)).some(n=>n.startsWith(deleted.id)));assert.deepEqual(await readdir(path.join(dir,'mineru-work')),[]);
   // Legacy completed MinerU cache becomes the default without changing engine metadata.

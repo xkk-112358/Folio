@@ -5,6 +5,8 @@ from pathlib import Path
 import shutil
 import sys
 import threading
+import tempfile
+import atexit
 
 
 def watch_parent():
@@ -32,6 +34,29 @@ def emit_progress(stage, label):
     print('FOLIO_PROGRESS ' + json.dumps({'stage': stage, 'label': label}, ensure_ascii=False), flush=True)
 
 
+def model_directory():
+    configured = os.environ.get('FOLIO_MINERU_MODEL_DIR')
+    if configured:
+        directory = Path(configured).resolve()
+        if not str(directory).isascii():
+            raise ValueError('FOLIO_MINERU_MODEL_DIR 必须是可写的纯英文路径')
+        directory.mkdir(parents=True, exist_ok=True)
+        return directory
+    candidates = [Path(tempfile.gettempdir())]
+    if sys.platform == 'win32':
+        candidates.append(Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'Temp')
+    for parent in candidates:
+        if not str(parent.resolve()).isascii():
+            continue
+        try:
+            directory = Path(tempfile.mkdtemp(prefix='folio-language-', dir=parent))
+        except OSError:
+            continue
+        atexit.register(shutil.rmtree, directory, ignore_errors=True)
+        return directory
+    raise ValueError('未找到可写的纯英文临时目录，请将 FOLIO_MINERU_MODEL_DIR 设置为可写的纯英文路径')
+
+
 def main():
     if os.environ.get('FOLIO_MINERU_PARENT_PID'):
         threading.Thread(target=watch_parent, daemon=True).start()
@@ -41,10 +66,7 @@ def main():
     os.environ.setdefault('MINERU_MODEL_SOURCE', 'modelscope')
     # Copy the bundled FastText model to an ASCII path; no fixed user/title/id.
     import fast_langdetect.ft_detect.infer as language_model
-    model_dir = Path(os.environ.get('FOLIO_MINERU_MODEL_DIR', str(Path(__file__).resolve().parent / '.mineru-models')))
-    if not str(model_dir).isascii():
-        raise ValueError('Set FOLIO_MINERU_MODEL_DIR to a writable ASCII path')
-    model_dir.mkdir(parents=True, exist_ok=True)
+    model_dir = model_directory()
     target = model_dir / 'lid.176.ftz'
     if not target.exists():
         temporary = target.with_suffix('.tmp')

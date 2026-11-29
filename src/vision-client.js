@@ -1,4 +1,5 @@
 import * as pdfjs from 'pdfjs-dist';
+import {appFetch as fetch,documentFileUrl} from './static-transport.js';
 export async function visionRequest(id, route, {signal, source, body} = {}) {
   const response = await fetch(`/api/documents/${id}/${route}${source ? '?source='+encodeURIComponent(source) : ''}`, {signal, ...(body === undefined ? {} : {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})});
   const data = await response.json();
@@ -9,7 +10,7 @@ export async function runVision(id, signal, progress) {
   let status = await visionRequest(id,'vision',{signal});
   status = await visionRequest(id,'vision/start',{signal,source:status.source,body:{}});
   if (status.complete) return visionRequest(id,'structure',{signal,source:status.source});
-  const task = pdfjs.getDocument({url:'/api/files/'+id,isEvalSupported:false});
+  const task = pdfjs.getDocument({url:documentFileUrl(id),isEvalSupported:false});
   let render;
   const cancel = () => { render?.cancel(); };
   signal.addEventListener('abort',cancel);

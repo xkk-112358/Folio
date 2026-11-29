@@ -2,11 +2,13 @@ import React, {useEffect, useRef, useState} from 'react';
 import {Paperclip,Globe} from 'lucide-react';
 import './chat-extras.css';
 
+import {appFetch as fetch,STATIC_MODE} from './static-transport.js';
 const ACCEPT = '.pdf,.docx,.txt,.md,.csv,.png,.jpg,.jpeg,.webp';
 const EXTENSION = /\.(pdf|docx|txt|md|csv|png|jpe?g|webp)$/i;
 const MAX_BYTES = 10 * 1024 * 1024;
 
 export default function ChatExtras({files = [], onFilesChange, webSearch = false, onWebSearchChange, busy = false, onUploadingChange}) {
+  busy=busy||STATIC_MODE;
   const fileInput=useRef(null);
   const [uploading, setUploading] = useState(false);
   const [errors, setErrors] = useState([]);

@@ -1,3 +1,65 @@
+// Pack measured fragments in source order. measure includes the block's margins.
+// A non-fitting atomic unit remains accessible in a local scroll container.
+export function paginateReaderBlocks(blocks, capacity, measure) {
+  const frames = []; let frame = [], used = 0;
+  const flush = () => { if (frame.length) frames.push(frame); frame = []; used = 0; };
+  blocks.forEach((block, index) => {
+    let start = 0; const length = Math.max(1, block.length);
+    if (block.keepWithNext && frame.length) {
+      const next = blocks[index + 1];
+      if (used + measure(index, 0, length) + (next ? measure(index + 1, 0, Math.min(next.length, 12)) : 0) > capacity) flush();
+    }
+    while (start < length) {
+      const whole = measure(index, start, length);
+      if (whole <= capacity - used + .25) {
+        frame.push({index, start, end:length}); used += whole; break;
+      }
+      // Move ordinary intact blocks to the next frame rather than creating tiny tails.
+      if (frame.length && (whole <= capacity || !block.split)) { flush(); continue; }
+      let end = start;
+      if (block.split) {
+        let low = start + 1, high = length;
+        while (low <= high) {
+          const mid = Math.floor((low + high) / 2);
+          if (measure(index, start, mid) <= capacity - used + .25) { end = mid; low = mid + 1; }
+          else high = mid - 1;
+        }
+      }
+      if (end === start && frame.length) { flush(); continue; }
+      const overflow = end === start;
+      if (overflow) end = start + 1;
+      frame.push({index, start, end, overflow}); start = end;
+      flush();
+    }
+  });
+  flush(); return frames;
+}
+
+// One-pixel tracks keep each source page whole, in its original alternating column.
+export function pageGridPositions(heights, gap = 24) {
+  const ends = [1, 1];
+  return heights.map((height, index) => {
+    const column = index % 2, start = ends[column], span = Math.max(1, Math.ceil(height));
+    ends[column] += span + gap;
+    return {column: column + 1, start, span};
+  });
+}
+
+// Choose by visual position, not DOM order: later short pages can precede tall ones.
+export function visibleReaderPage(pages, top, bottom, preferred) {
+  const visible = pages.filter(p => p.bottom > top && p.top < bottom);
+  const atLine = visible.filter(p => p.top <= top);
+  const candidates = atLine.length ? atLine.sort((a,b) => b.top-a.top) : visible.sort((a,b) => a.top-b.top);
+  if (!candidates.length) return null;
+  const first = candidates[0];
+  return candidates.find(p => p.page === preferred && Math.abs(p.top-first.top) < 1) || first;
+}
+
+export function cropDisplayGeometry(rect, rotation = 0) {
+  const sideways = rotation === 90 || rotation === 270;
+  return {width: rect[sideways ? 3 : 2], height: rect[sideways ? 2 : 3]};
+}
+
 const graphic = block => ['figure', 'table'].includes(block.type);
 
 export function normalizeReferences(paper) {
