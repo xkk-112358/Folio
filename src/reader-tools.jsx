@@ -1,5 +1,10 @@
 import React from 'react';
 
+export const NOTE_COLORS=[['yellow','黄色','#fff0a8'],['green','绿色','#c8edc4'],['blue','蓝色','#cce5ff'],['pink','粉色','#ffd1df'],['purple','紫色','#e1d3fa'],['orange','橙色','#ffdbad']];
+export function NoteColorSelect({value,onChange,disabled=false}){
+ return <label>高亮颜色<select aria-label="高亮颜色" value={value||'yellow'} disabled={disabled} onChange={e=>onChange(e.target.value)}>{NOTE_COLORS.map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></label>;
+}
+
 export function highlightNotes(root, notes) {
  if (!root) return;
  root.querySelectorAll('mark[data-note-id]').forEach(mark=>mark.replaceWith(...mark.childNodes));
@@ -37,6 +42,8 @@ export function highlightNotes(root, notes) {
     const primary=covering.find(r=>r.note.kind==='translation')||covering[0],mark=document.createElement('mark');
     mark.dataset.noteId=primary.note.id;mark.dataset.noteKind=primary.note.kind||'note';
     mark.dataset.noteIds=JSON.stringify([...new Set(covering.map(r=>r.note.id))]);
+    const color=NOTE_COLORS.find(([id])=>id===primary.note.color)?.[2]||(/^#[0-9a-f]{6}$/i.test(primary.note.color||'')?primary.note.color:primary.note.kind==='translation'?'#cce5ff':'#fff0a8');
+    mark.style.backgroundColor=root.closest('.textLayer')?color+'80':color;
     mark.tabIndex=0;mark.append(part);fragment.append(mark);
    }else fragment.append(part);
   }

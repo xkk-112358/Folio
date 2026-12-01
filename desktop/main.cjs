@@ -233,11 +233,41 @@ function createWindow() {
   contents.on('will-attach-webview', event => event.preventDefault());
   contents.on('render-process-gone', (_event, details) => fail(new Error(`The Folio window stopped (${details.reason}). Please restart Folio.`)));
   next.once('ready-to-show', () => {
-    if (!quitting && !failed) next.show();
+    if (!quitting && !failed) {
+      next.show();
+      if (app.isPackaged) void checkForUpdates();
+    }
   });
   next.on('closed', () => { if (window === next) window = null; });
   void next.loadURL(origin).then(() => { readerReady = true; void drainPdfs(); }).catch(fail);
 }
+
+let updateCheckPromise = null;
+async function checkForUpdates(manual = false) {
+  if (updateCheckPromise) return updateCheckPromise;
+  updateCheckPromise = (async () => {
+    const {checkUpdate} = require('./updates.cjs');
+    try {
+      const result = await checkUpdate(app.getVersion());
+      if (!window || quitting) return;
+      if (result.available || manual) window.webContents.send('folio:update-result', result);
+      return result;
+    } catch (error) {
+      const result = {error: error.message, current: app.getVersion()};
+      if (manual && window && !quitting) window.webContents.send('folio:update-result', result);
+      return result;
+    }
+  })();
+  try { return await updateCheckPromise; } finally { updateCheckPromise = null; }
+}
+ipcMain.handle('folio:check-updates', async event => {
+  if (!trustedFrame(event)) throw Error('不允许的更新检查请求');
+  return checkForUpdates(true);
+});
+ipcMain.handle('folio:open-release', async event => {
+  if (!trustedFrame(event)) throw Error('不允许的更新页面请求');
+  await shell.openExternal(require('./updates.cjs').releasesUrl);
+});
 
 function trustedFrame(event){return window&&event.sender===window.webContents&&event.senderFrame===window.webContents.mainFrame&&isInternal(event.senderFrame.url)}
 ipcMain.handle('folio:parser-status',async event=>{if(!trustedFrame(event))throw Error('不允许的解析环境请求');if(parserSetup.status==='unchecked')return detectParser();return parserSetup});

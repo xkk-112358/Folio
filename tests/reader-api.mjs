@@ -50,6 +50,19 @@ test('reader text persistence and grounded multimodal chat with isolated provide
     const response = await fetch(`http://127.0.0.1:${port}/api${route}`, { method, headers: { 'Content-Type': 'application/json' }, ...(data === undefined ? {} : { body: JSON.stringify(data) }) });
     return { status: response.status, data: response.status === 204 ? null : await response.json() };
   };
+  await t.test('six highlight colors persist and invalid colors are rejected', async () => {
+    const created = await request('/notes', 'POST', {documentId:id,page:1,quote:'English',color:'yellow'});
+    assert.equal(created.status,201);
+    const route='/notes/'+created.data.id;
+    for(const color of ['yellow','green','blue','pink','purple','orange']) {
+      const changed=await request(route,'PATCH',{color});
+      assert.equal(changed.status,200);assert.equal(changed.data.color,color);
+      assert.equal((await request('/library')).data.notes.find(n=>n.id===created.data.id).color,color);
+    }
+    for(const color of ['red','url(javascript:x)',null,42]) assert.equal((await request(route,'PATCH',{color})).status,400);
+    assert.equal((await request('/library')).data.notes.find(n=>n.id===created.data.id).color,'orange');
+    await request(route,'DELETE');
+  });
   const texts = `/documents/${id}/texts`;
   await t.test('all editable types persist exactly, restore with null and survive restart', async () => {
     assert.deepEqual((await request(texts)).data, {});
@@ -108,7 +121,10 @@ test('reader text persistence and grounded multimodal chat with isolated provide
     for (const data of invalid) assert.equal((await chat(data)).status, 400, JSON.stringify(data).slice(0, 100));
     assert.equal((await chat({ contexts: [{ ...context, image: 'x'.repeat(13 * 1024 * 1024) }] })).status, 413);
     assert.equal(calls.length, before);
-    const empty = await chat({ documentIds: [other] }); assert.deepEqual(empty.data.sources, []); assert.equal(calls.length, before);
+    const empty = await chat({ documentIds: [other] }); assert.equal(empty.status, 200); assert.deepEqual(empty.data.sources, []); assert.equal(calls.length, before + 1);
+    assert.match(calls.at(-1).messages[0].content, /已有的知识/);
+    assert.match(calls.at(-1).messages[0].content, /一般知识补充不得套用文献引用/);
+    assert.doesNotMatch(calls.at(-1).messages[0].content, /仅根据提供的文献证据回答/);
   });
   const sessionId = '33333333-3333-4333-8333-333333333333';
   const sessionsRoute = owner => `/chat-sessions?owner=${encodeURIComponent(owner)}`;
