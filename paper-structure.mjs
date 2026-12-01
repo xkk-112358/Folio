@@ -32,6 +32,32 @@ function linesOf(items, bodySize) {
     return line;
   });
 }
+// Conservative, page/column-local evidence. Printed page labels stay in text.
+export function tocMarks(lines) {
+  const title = /^(?:目\s*录|contents|table\s+of\s+contents)\s*[:：]?$/i;
+  const complete = lines.map(s => /\S\s+(?:\d+|[ivxlcdm]+)\s*$/i.test(s) && /[A-Za-z\p{Script=Han}]/u.test(s.replace(/\s+\S+$/, '')));
+  const strong = lines.map(s => /(?:(?:\.\s*){2,}|…{2,}|⋯{2,}|．{2,})\s*(?:\d+|[ivxlcdm]+)\s*$/i.test(s) && /[A-Za-z\p{Script=Han}]/u.test(s));
+  const marks = lines.map(() => null);
+  for (let i = 0; i < lines.length; i++) {
+    if (strong[i] && (strong[i - 1] || strong[i + 1])) marks[i] = 'start';
+    if (!title.test(lines[i])) continue;
+    marks[i] = 'heading';
+    let start = i + 1;
+    while (start < lines.length) {
+      let finish = start;
+      while (finish < Math.min(start + 3, lines.length) && !complete[finish] && !strong[finish]) {
+        if (title.test(lines[finish]) || /[。！？.!?;；]$/.test(lines[finish])) break;
+        finish++;
+      }
+      if (finish >= Math.min(start + 3, lines.length) || !(complete[finish] || strong[finish])) break;
+      marks[start] = 'start';
+      for (let j = start + 1; j <= finish; j++) marks[j] = 'continue';
+      start = finish + 1;
+    }
+  }
+  return marks;
+}
+
 function heading(line, bodySize) {
   if (line.size < bodySize * 1.16 || line.text.length > 130 || !/[A-Za-z\p{Script=Han}]{3}/u.test(line.text)) return null;
   const numbered = line.text.match(/^(\d+(?:\.\d+)*|[A-Z])\.?\s+[A-Za-z\p{Script=Han}]/u);
@@ -372,6 +398,7 @@ export async function parsePaper(filePath) {
         return block;
       }
       for (const lines of groups) {
+        const directory = tocMarks(lines.map(l => l.text));
         let pending = [], type = 'paragraph', extra = {};
         const columnLeft = Math.min(...lines.filter(l => l.text.length > 30).map(l => l.x));
         const flush = () => { if (pending.length) emit(type, pending, extra); pending = []; extra = {}; };
@@ -380,7 +407,9 @@ export async function parsePaper(filePath) {
           const level = heading(line, bodySize);
           const ref = line.text.match(/^\[(\d+)\]\s*/);
           let nextType = 'paragraph', nextExtra = {};
-          if (front.length && line.items.every(i => front.includes(i))) nextType = line.size >= bodySize * 1.65 ? 'title' : 'authors';
+          if (directory[index] === 'heading') { nextType = 'heading'; nextExtra.level = 1; }
+          else if (directory[index]) nextType = 'paragraph';
+          else if (front.length && line.items.every(i => front.includes(i))) nextType = line.size >= bodySize * 1.65 ? 'title' : 'authors';
           else if (line.noteNumber) { nextType = 'footnote'; nextExtra.number = line.noteNumber; }
           else if (level) { nextType = 'heading'; nextExtra.level = level; }
           else if (referenceMode && ref) { nextType = 'reference'; nextExtra.number = Number(ref[1]); }
@@ -390,7 +419,7 @@ export async function parsePaper(filePath) {
           else if (mathLine(line, bodySize)) nextType = 'equation';
           const gap = prev ? line.y - prev.y : 0;
           const indented = line.x > columnLeft + bodySize * .65 && line.x < columnLeft + bodySize * 2 && prev && prev.x < line.x - bodySize * .5;
-          const split = nextType !== type || line.noteNumber || (referenceMode && ref) || (nextType === 'heading' && (nextExtra.level !== extra.level || /^\d/.test(line.text))) || (nextType === 'paragraph' && (gap > bodySize * 1.65 || indented)) || (nextType === 'equation' && gap > bodySize * 3);
+          const split = directory[index] === 'start' || directory[index] === 'heading' || (directory[index - 1] && !directory[index]) || (directory[index] !== 'continue' && (nextType !== type || line.noteNumber || (referenceMode && ref) || (nextType === 'heading' && (nextExtra.level !== extra.level || /^\d/.test(line.text))) || (nextType === 'paragraph' && (gap > bodySize * 1.65 || indented)) || (nextType === 'equation' && gap > bodySize * 3)));
           if (split) flush();
           if (!pending.length) { type = nextType; extra = nextExtra; }
           if (nextType === 'heading') {

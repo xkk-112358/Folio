@@ -11,6 +11,7 @@ export default function ReaderContextMenu({menu,onClose,onNote,onDelete,onAI,onT
   {onCopy&&<button role="menuitem" disabled={!menu.selectedText} onClick={()=>run(()=>onCopy(menu))}>复制</button>}
   <button role="menuitem" disabled={!menu.selectedText||menu.editing} onClick={()=>run(()=>onNote(menu))}>添加笔记</button>
   <button role="menuitem" disabled={!onTranslate||!menu.selectedText||menu.editing} onClick={()=>run(()=>onTranslate?.(menu))}>翻译</button>
+  {menu.hidePage&&<button role="menuitem" disabled={menu.editing} onClick={()=>run(menu.hidePage)}>隐藏该页（文本／译文）</button>}
   <button role="menuitem" disabled={!menu.noteId} onClick={()=>run(()=>onDelete(menu.noteId))}>删除笔记</button>
   <button role="menuitem" disabled={!!menu.aiError||(!menu.text&&!menu.image)||menu.editing} title={menu.aiError||''} onClick={()=>run(()=>onAI(menu))}>添加入询问 AI</button>
   {menu.aiError&&<small role="status">{menu.aiError}</small>}

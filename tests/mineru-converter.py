@@ -1,8 +1,10 @@
 import sys
+import json
+import subprocess
 import unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from mineru_convert import convert
+from mineru_convert import convert, toc_marks
 
 
 class ConverterTests(unittest.TestCase):
@@ -28,6 +30,43 @@ class ConverterTests(unittest.TestCase):
             self.assertNotIn('rect', block)
             self.assertNotIn('pageWidth', block)
             self.assertEqual(block['coordinatePrecision'], 'none')
+
+    def test_toc_line_boundaries(self):
+        result = convert([{'type': 'index', 'text': '目录<br>第一章 绪论 …… 1<br>第二章 研究方法 …… 12'}], {'pdf_info': [{}]}, 'docx')
+        blocks = result['results']['1']
+        self.assertEqual([b['text'] for b in blocks], ['目录', '第一章 绪论 …… 1', '第二章 研究方法 …… 12'])
+        self.assertEqual(blocks[0]['type'], 'heading')
+        self.assertEqual([b['page'] for b in blocks], [1, 1, 1])
+        self.assertEqual(len({b['id'] for b in blocks}), 3)
+
+    def test_toc_across_blocks_and_wrapped_entry(self):
+        items = [{'type': 'text', 'text': text} for text in ['Contents', 'A long chapter title\ncontinued here 12', 'Methods 20', 'Normal prose ends here.\nStill the same paragraph.']]
+        blocks = convert(items, {'pdf_info': [{}]}, 'docx')['results']['1']
+        self.assertEqual(blocks[0]['type'], 'heading')
+        self.assertEqual(blocks[1]['text'], 'A long chapter title continued here 12')
+        self.assertEqual(blocks[2]['text'], 'Methods 20')
+        self.assertEqual(blocks[3]['text'], items[3]['text'])
+
+    def test_toc_marks_match_local_parser(self):
+        cases = [
+            ['目录', '绪论 1', '研究方法 12'],
+            ['Table of contents', 'A long title', 'continued 12', 'Methods 20'],
+            ['Introduction .... 1', 'Methods .... 12'],
+            ['Introduction .... 1', 'Ordinary prose without directory evidence.'],
+            ['We collected data in 2024', 'The experiment used 12 samples.'],
+            ['Contents', 'First chapter 1', 'Normal prose ends here.', 'More prose.'],
+        ]
+        script = "import {tocMarks} from './paper-structure.mjs';console.log(JSON.stringify(" + json.dumps(cases) + ".map(tocMarks)))"
+        actual = json.loads(subprocess.check_output(['node', '--input-type=module', '-e', script], cwd=Path(__file__).resolve().parents[1], text=True))
+        expected = [toc_marks(lines) for lines in cases]
+        self.assertEqual(actual, expected)
+        self.assertEqual(expected[2], ['start', 'start'])
+        self.assertEqual(expected[3], [None, None])
+        self.assertEqual(expected[4], [None, None])
+
+    def test_index_text_not_dropped(self):
+        blocks = convert([{'type': 'index', 'text': 'A plain index without list_items'}], {'pdf_info': [{}]}, 'docx')['results']['1']
+        self.assertEqual(blocks[0]['text'], 'A plain index without list_items')
 
     def test_invalid_output(self):
         with self.assertRaises(ValueError):
