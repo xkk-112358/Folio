@@ -2,4 +2,8 @@
 const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('folioDesktop', Object.freeze({
   uninstall: () => ipcRenderer.invoke('folio:uninstall'),
+  parserStatus: () => ipcRenderer.invoke('folio:parser-status'),
+  installParser: python => ipcRenderer.invoke('folio:parser-install',python),
+  pickPython: () => ipcRenderer.invoke('folio:parser-pick-python'),
+  onParserProgress: callback => { const listener=(_event,value)=>callback(value);ipcRenderer.on('folio:parser-progress',listener);return ()=>ipcRenderer.removeListener('folio:parser-progress',listener); },
 }));

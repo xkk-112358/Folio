@@ -88,11 +88,12 @@ export function runMineru({original, work, signal, onProgress}) {
   });
 }
 
-export function createMineruQueue({dataDir, filesDir, library, persist, save, runner=runMineru}) {
+export function createMineruQueue({dataDir, filesDir, library, persist, save, runner=runMineru, available=()=>true}) {
   const queue = [], jobs = new Map();
   const workRoot = path.join(dataDir,'mineru-work');
   let busy = false;
   const cachePath = id => path.join(dataDir,`${id}.mineru.json`);
+  const kick = () => { if(!available())return; for(const doc of library().documents)if(!doc.deletedAt&&doc.ocrEngine==='mineru'&&['pending','running'].includes(doc.ocrStatus)&&!jobs.has(doc.id))enqueue(doc);setImmediate(()=>void drain()); };
   const read = id => { try { return JSON.parse(readFileSync(cachePath(id),'utf8')); } catch { return null; } };
   const status = doc => {
     if (doc.ocrEngine === 'mineru' && ['pending','running','failed'].includes(doc.ocrStatus)) return {status:doc.ocrStatus,...(doc.ocrError ? {error:doc.ocrError} : {}),...(doc.ocrStatus === 'running' && normalizeProgress(doc.ocrProgress) ? {progress:normalizeProgress(doc.ocrProgress)} : {})};
@@ -105,7 +106,7 @@ export function createMineruQueue({dataDir, filesDir, library, persist, save, ru
     fn(doc); persist(state); return true;
   };
   async function drain() {
-    if (busy) return;
+    if (busy || !available()) return;
     busy = true;
     try {
       while (queue.length) {
@@ -175,5 +176,5 @@ export function createMineruQueue({dataDir, filesDir, library, persist, save, ru
       else if (doc.ocrStatus === 'complete' && !read(doc.id)?.complete) update(doc.id,d=>{d.ocrStatus='failed';d.ocrError='MinerU 缓存缺失，请重试';delete d.ocrProgress;});
     }
   }
-  return {enqueue,status,cancel,remove,recover};
+  return {enqueue,status,cancel,remove,recover,kick};
 }

@@ -75,7 +75,9 @@ function resumeDocument(doc) {
     && !readCache(doc.id, 'mineru')?.complete && existsSync(path.join(filesDir, `${doc.id}.${doc.type}`))) mineru.enqueue(doc);
 }
 const settings = () => ({ libreTranslateUrl: defaultLibreTranslateUrl, libreTranslateApiKey: '', ...JSON.parse(readFileSync(settingsFile, 'utf8')) });
-const mineru = createMineruQueue({dataDir, filesDir, library, persist: state => save(libraryFile,state), save});
+const mineruStateFile=process.env.FOLIO_MINERU_STATE;
+const mineruPython=()=>{if(!mineruStateFile)return process.env.FOLIO_MINERU_PYTHON||null;try{return JSON.parse(readFileSync(mineruStateFile,'utf8')).python||null}catch{return null}};
+const mineru = createMineruQueue({dataDir, filesDir, library, persist: state => save(libraryFile,state), save, available:()=>process.env.FOLIO_DESKTOP_PACKAGED!=='1'||Boolean(mineruPython())});
 mineru.recover();
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -201,6 +203,16 @@ app.use((req, res, next) => {
 app.use('/api', (_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
 app.use(express.json({ limit: '12mb' }));
 app.get('/api/health', (_req, res) => res.json({application:'folio-workbench',version:'0.1.0'}));
+app.get('/api/parser/status',(_req,res)=>res.json({configured:process.env.FOLIO_DESKTOP_PACKAGED!=='1'||Boolean(mineruPython())}));
+app.post('/api/parser/configure',(req,res)=>{
+  requireThat(process.env.FOLIO_DESKTOP_PACKAGED==='1'&&Boolean(mineruStateFile)&&req.get('X-Folio-Parser-Token')===process.env.FOLIO_PARSER_TOKEN,'解析环境只能由桌面应用配置',403);
+  requireThat(typeof req.body?.python==='string'&&path.isAbsolute(req.body.python),'Python 路径无效');
+  const selected=req.body.python;
+  save(mineruStateFile,{python:selected});
+  process.env.FOLIO_MINERU_PYTHON=selected;
+  mineru.kick();
+  res.json({configured:true});
+});
 app.get('/api/library', (_req, res) => res.json(activeLibrary(library())));
 app.post('/api/folders', (req, res) => {
   const input = body(req, ['name']), state = library();

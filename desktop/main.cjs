@@ -18,6 +18,40 @@ const { pdfArguments, openPdf } = require('./open-pdf.cjs');
 const pendingPdfs = pdfArguments(process.argv.slice(1), process.cwd());
 let openingPdfs = false;
 let readerReady = false;
+let parserSetup = {status:'unchecked',message:'尚未检测'};
+let parserSetupPromise = null;
+let parserPython = null;
+const parserSetupFile = () => path.join(app.getPath('userData'),'parser-environment','python.json');
+const parserToken = require('node:crypto').randomBytes(32).toString('hex');
+async function configureParser(python){const response=await fetch(`${origin}/api/parser/configure`,{method:'POST',headers:{'Content-Type':'application/json','X-Folio-Parser-Token':parserToken},body:JSON.stringify({python})});if(!response.ok)throw Error('无法启用 MinerU 解析队列');}
+async function detectParser(){
+  const {inspectPython}=require('./python-environment.cjs');
+  parserSetup={status:'checking',message:'正在检测 Python、GPU、PyTorch 与 MinerU'};
+  try{
+    const result=await inspectPython({dataDirectory:app.getPath('userData'),configuredPython:parserPython});
+    parserSetup={...result,status:result.ready?'ready':'missing'};
+    if(result.python){parserPython=result.python;await fs.mkdir(path.dirname(parserSetupFile()),{recursive:true});await fs.writeFile(parserSetupFile(),JSON.stringify({python:parserPython}));}
+    if(result.ready)await configureParser(parserPython);
+  }catch(error){parserSetup={status:'failed',message:error.message};}
+  return parserSetup;
+}
+async function prepareParser(python){
+  if(parserSetupPromise)return parserSetupPromise;
+  parserSetupPromise=(async()=>{
+    parserSetup={...parserSetup,status:'installing',message:'正在安装解析依赖',progress:0};
+    const {selectPython}=require('./python-environment.cjs');
+    try{
+      parserPython=await selectPython({dataDirectory:app.getPath('userData'),configuredPython:python||parserPython,onProgress:value=>{parserSetup={...parserSetup,...value,status:'installing'};window?.webContents.send('folio:parser-progress',parserSetup)}});
+      await fs.mkdir(path.dirname(parserSetupFile()),{recursive:true});
+      await fs.writeFile(parserSetupFile(),JSON.stringify({python:parserPython}));
+      await configureParser(parserPython);
+      parserSetup={status:'ready',ready:true,python:parserPython,message:'解析环境已就绪',progress:100};
+    }catch(error){parserSetup={...parserSetup,status:'failed',message:error.message};}
+    finally{window?.webContents.send('folio:parser-progress',parserSetup);parserSetupPromise=null;}
+    return parserSetup;
+  })();
+  return parserSetupPromise;
+}
 
 async function drainPdfs() {
   if (openingPdfs || !readerReady || quitting || failed) return;
@@ -205,6 +239,10 @@ function createWindow() {
   void next.loadURL(origin).then(() => { readerReady = true; void drainPdfs(); }).catch(fail);
 }
 
+function trustedFrame(event){return window&&event.sender===window.webContents&&event.senderFrame===window.webContents.mainFrame&&isInternal(event.senderFrame.url)}
+ipcMain.handle('folio:parser-status',async event=>{if(!trustedFrame(event))throw Error('不允许的解析环境请求');if(parserSetup.status==='unchecked')return detectParser();return parserSetup});
+ipcMain.handle('folio:parser-install',async(event,python)=>{if(!trustedFrame(event))throw Error('不允许的解析环境请求');void prepareParser(typeof python==='string'?python:null);return {started:true}});
+ipcMain.handle('folio:parser-pick-python',async event=>{if(!trustedFrame(event))throw Error('不允许的解析环境请求');const result=await dialog.showOpenDialog(window,{title:'选择 Python 安装目录',properties:['openDirectory']});if(result.canceled)return null;const candidate=path.join(result.filePaths[0],'python.exe');const {inspectPython,compatible}=require('./python-environment.cjs');const checked=await inspectPython({dataDirectory:app.getPath('userData'),configuredPython:candidate});if(!checked.compatiblePython.some(item=>item.python.toLowerCase()===candidate.toLowerCase())){parserSetup={status:'failed',message:'所选目录未找到 64 位 Python 3.10–3.13，请重新选择。'};window?.webContents.send('folio:parser-progress',parserSetup);return parserSetup}parserSetup=checked.ready?{...checked,status:'ready'}:{...checked,status:'missing'};parserPython=candidate;await fs.mkdir(path.dirname(parserSetupFile()),{recursive:true});await fs.writeFile(parserSetupFile(),JSON.stringify({python:parserPython}));if(checked.ready)await configureParser(parserPython);window?.webContents.send('folio:parser-progress',parserSetup);return parserSetup});
 let uninstallPending = false;
 ipcMain.handle('folio:uninstall', async event => {
   if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || !isInternal(event.senderFrame.url)) throw new Error('不允许的卸载请求');
@@ -242,7 +280,16 @@ async function start() {
   if (quitting) return;
   origin = `http://127.0.0.1:${port}`;
   const env = { ...process.env, FOLIO_DATA_DIR: data, FOLIO_PORT: String(port), NODE_ENV: 'production' };
+  if(app.isPackaged)env.FOLIO_DESKTOP_PACKAGED='1';
   if (app.isPackaged && !env.FOLIO_MINERU_RUNNER) env.FOLIO_MINERU_RUNNER = path.join(process.resourcesPath, 'mineru', 'mineru_runner.py');
+  if (app.isPackaged) {
+    const pythonState=parserSetupFile();
+    try{parserPython=JSON.parse(await fs.readFile(pythonState,'utf8')).python;env.FOLIO_MINERU_PYTHON=parserPython}catch{}
+    env.FOLIO_MINERU_STATE=pythonState;
+    env.FOLIO_PARSER_TOKEN=parserToken;
+    env.FOLIO_MINERU_RUNNER = path.join(process.resourcesPath, 'mineru', 'mineru_runner.py');
+    env.MINERU_MODEL_SOURCE = 'modelscope';
+  }
   delete env.NODE_OPTIONS;
   delete env.ELECTRON_RUN_AS_NODE;
   // Utility processes use Electron's Node runtime without spawning a console window.
@@ -263,7 +310,7 @@ async function start() {
   const deadline = Date.now() + 60000;
   while (!quitting && !failed && backend === child && Date.now() < deadline) {
     if (await healthCheck(origin)) {
-      if (!quitting && !failed && backend === child) createWindow();
+      if (!quitting && !failed && backend === child) { createWindow(); if(app.isPackaged)void detectParser().then(value=>window?.webContents.send('folio:parser-progress',value)); }
       return;
     }
     await delay(200);
